@@ -1,12 +1,11 @@
 import time
-
 from PySide6.QtCore import QObject, Signal, Slot
 
-from esp32io import ESP32IO
+from esp32io import ESP32S3IOSerial, ESP32S3IONet
 
 
 class ESP32Worker(QObject):
-    """ESP32IO通信をUIスレッド外で実行するWorker。"""
+    """ESP32IO通信をUIスレッド外で実行するWorker（USBシリアル / Wi-Fi両対応）"""
     connected = Signal()
     connection_failed = Signal(str)
     disconnected = Signal()
@@ -14,29 +13,46 @@ class ESP32Worker(QObject):
     do_done = Signal(int, int)
     do_failed = Signal(int, str)
     command_failed = Signal(str)
-    pwm_config_updated = Signal(int, int)  # freq, res
+    pwm_config_updated = Signal(int, int)
     pwm_config_failed = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.esp = None
-        # 更新処理の多重実行を防ぐフラグ
         self._refreshing = False
 
     @Slot(str)
-    def do_connect(self, port: str):
-        """指定COMポートへ接続し、疎通確認(ping)まで行う。"""
+    def do_connect(self, target: str):
+        """
+        target が COM3 や /dev/ttyUSB0 なら USB シリアル (ESP32S3IOSerial),
+        192.168.x.x などなら Wi-Fi (ESP32S3IONet) として接続する。
+        """
         try:
-            self.esp = ESP32IO(port, debug=False, recv_timeout=1.0)
+            t = target.strip()
+
+            # --- 接続種別判定 ---
+            is_serial = (
+                t.upper().startswith("COM") or
+                t.startswith("/dev/tty") or
+                t.startswith("tty")
+            )
+
+            if is_serial:
+                # USB シリアル接続
+                self.esp = ESP32S3IOSerial(t, debug=False)
+            else:
+                # Wi-Fi (HTTP) 接続
+                self.esp = ESP32S3IONet(t, debug=False)
+
+            # --- ping で疎通確認 ---
             if not self.esp.ping():
-                try:
-                    self.esp.close()
-                except Exception:
-                    pass
+                self.esp.close()
                 self.esp = None
                 self.connection_failed.emit("ping 応答がありません")
                 return
+
             self.connected.emit()
+
         except Exception as e:
             self.esp = None
             self.connection_failed.emit(str(e))
@@ -67,7 +83,6 @@ class ESP32Worker(QObject):
         di_values = [self.esp.read_di(i) for i in range(6)]
         adc_values = []
         for i in range(2):
-            # チャンネル切替直後の古い ADC 値を避けるため、1 回目は捨てて 2 回目を採用する。
             self.esp.read_adc(i)
             adc_values.append(self.esp.read_adc(i))
         return di_values, adc_values
@@ -122,10 +137,18 @@ class ESP32Worker(QObject):
 
     @Slot(int, int)
     def do_set_pwm_config(self, freq: int, res: int):
-        """PWM設定(周波数/解像度)を更新し、反映値を通知する。"""
         if not self.esp:
             return
         try:
-            self._emit_pwm_config(self.esp.set_pwm_config(freq, res))
+            # 返り値は {"status": "ok"} だけなので使わない
+            self.esp.set_pwm_config(freq, res)
+
+            # 設定後に必ず get_pwm_config() を呼び直す
+            cfg = self.esp.get_pwm_config()
+
+            # cfg は {"status": "ok", "freq": X, "res": Y, "max_duty": Z}
+            self.pwm_config_updated.emit(cfg.get("freq", 0), cfg.get("res", 0))
+
         except Exception as e:
             self.pwm_config_failed.emit(f"PWM設定変更失敗: {str(e)}")
+

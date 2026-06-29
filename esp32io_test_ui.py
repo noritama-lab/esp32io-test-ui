@@ -149,36 +149,70 @@ class ESP32IOTestUI(QMainWindow):
         connection_group = StyledGroupBox("接続設定", theme=self.theme_bgtrans)
         conn_layout = QVBoxLayout()
 
-        port_rayout = QHBoxLayout()
-        port_rayout.addWidget(StyledLabel("COM ポート:", theme=self.theme_bgtrans))
+        # --- 接続方式選択（USB / Wi-Fi） ---
+        mode_layout = QHBoxLayout()
+        mode_layout.addWidget(StyledLabel("接続方式:", theme=self.theme_bgtrans))
+
+        self.conn_mode_combo = StyledComboBox(self.theme_input, ["USB (Serial)", "Wi-Fi (HTTP)"])
+        self.conn_mode_combo.setMinimumWidth(160)
+        self.conn_mode_combo.currentIndexChanged.connect(self._on_conn_mode_changed)
+        mode_layout.addWidget(self.conn_mode_combo)
+
+        conn_layout.addLayout(mode_layout)
+
+        # --- USB コンテナ QWidget ---
+        self.usb_widget = QWidget()
+        usb_layout = QHBoxLayout(self.usb_widget)
+
+        usb_layout.addWidget(StyledLabel("COM ポート:", theme=self.theme_bgtrans))
+
         self.port_combo = StyledComboBox(self.theme_input, self.get_available_ports())
         self.port_combo.setMinimumWidth(140)
-        port_rayout.addWidget(self.port_combo)
+        usb_layout.addWidget(self.port_combo)
 
         self.refresh_ports_btn = StyledButton("再読込", theme=self.theme_btn_lamp)
         self.refresh_ports_btn.clicked.connect(self.refresh_ports)
-        port_rayout.addWidget(self.refresh_ports_btn)
-        conn_layout.addLayout(port_rayout)
+        usb_layout.addWidget(self.refresh_ports_btn)
 
-        button_rayout = QHBoxLayout()
+        conn_layout.addWidget(self.usb_widget)
+
+        # --- Wi-Fi コンテナ QWidget ---
+        self.wifi_widget = QWidget()
+        wifi_layout = QHBoxLayout(self.wifi_widget)
+
+        wifi_layout.addWidget(StyledLabel("IP アドレス:", theme=self.theme_bgtrans))
+
+        self.ip_input = StyledLineEdit("例: 192.168.1.50", self.theme_input)
+        self.ip_input.setMinimumWidth(140)
+        wifi_layout.addWidget(self.ip_input)
+
+        conn_layout.addWidget(self.wifi_widget)
+
+        # 初期状態は USB モード
+        self.wifi_widget.hide()
+
+        # --- 接続 / 切断 / 自動更新 ---
+        button_layout = QHBoxLayout()
         self.connect_btn = StyledButton("接続", theme=self.theme_btn_lamp)
         self.connect_btn.clicked.connect(self.connect_esp32)
-        button_rayout.addWidget(self.connect_btn)
+        button_layout.addWidget(self.connect_btn)
 
         self.disconnect_btn = StyledButton("切断", theme=self.theme_btn_lamp)
         self.disconnect_btn.clicked.connect(self.disconnect_esp32)
         self.disconnect_btn.setEnabled(False)
-        button_rayout.addWidget(self.disconnect_btn)
+        button_layout.addWidget(self.disconnect_btn)
 
         self.auto_refresh_btn = StyledButton("自動更新: OFF", theme=self.theme_btn_lamp)
         self.auto_refresh_btn.setCheckable(True)
         self.auto_refresh_btn.toggled.connect(self.toggle_auto_refresh)
         self.auto_refresh_btn.setEnabled(False)
-        button_rayout.addWidget(self.auto_refresh_btn)
-        conn_layout.addLayout(button_rayout)
+        button_layout.addWidget(self.auto_refresh_btn)
+
+        conn_layout.addLayout(button_layout)
 
         connection_group.setLayout(conn_layout)
         return connection_group
+
 
     def _create_auto_refresh_group(self):
         styled_group = StyledGroupBox("自動更新設定", theme=self.theme_bgtrans)
@@ -388,18 +422,23 @@ class ESP32IOTestUI(QMainWindow):
         return ports
 
     def connect_esp32(self):
-        """ESP32 に接続"""
-        port = self.port_combo.currentText()
-        if not port:
-            self.append_log("接続失敗: COM ポートが選択されていません。")
-            QMessageBox.warning(self, "エラー", "利用可能な COM ポートがありません。")
-            return
-        self.connect_btn.setEnabled(False)
-        self.refresh_ports_btn.setEnabled(False)
-        self.port_combo.setEnabled(False)
-        self.append_log(f"{port} に接続中...")
-        self._connect_requested.emit(port)
+        mode = self.conn_mode_combo.currentText()
+
+        if mode.startswith("USB"):
+            target = self.port_combo.currentText()
+            if not target:
+                QMessageBox.warning(self, "エラー", "COMポートが選択されていません")
+                return
+        else:
+            target = self.ip_input.text().strip()
+            if not target:
+                QMessageBox.warning(self, "エラー", "IPアドレスを入力してください")
+                return
+
+        self.append_log(f"{target} に接続中...")
+        self._connect_requested.emit(target)
         self.toggle_auto_refresh(False)
+
 
     def disconnect_esp32(self):
         """ESP32 から切断"""
@@ -556,7 +595,6 @@ class ESP32IOTestUI(QMainWindow):
         self._refresh_requested.emit()
 
     # --- Worker からのコールバック ---
-
     def _on_connected(self):
         self._connected = True
         port = self.port_combo.currentText()
@@ -577,6 +615,15 @@ class ESP32IOTestUI(QMainWindow):
         self.refresh_ports_btn.setEnabled(True)
         self.port_combo.setEnabled(True)
         QMessageBox.critical(self, "エラー", f"接続失敗: {error}")
+
+    def _on_conn_mode_changed(self, index):
+        if index == 0:  # USB
+            self.usb_widget.show()
+            self.wifi_widget.hide()
+        else:  # Wi-Fi
+            self.usb_widget.hide()
+            self.wifi_widget.show()
+
 
     def _on_disconnected(self):
         self._connected = False
